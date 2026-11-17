@@ -1550,8 +1550,9 @@ function Reports() {
       document.body.removeChild(link);
     } else if (activeReportTab === 'invoice_returns') {
       if (!irReportData?.data || irReportData.data.length === 0) return;
-      const headers = ['Invoice No', 'Invoice Date', 'Customer', 'Item Code', 'Description', 'Quantity', 'Discount', 'Refund Value', 'Return Date', 'Staff'];
+      const headers = ['Return ID', 'Invoice No', 'Invoice Date', 'Customer', 'Item Code', 'Description', 'Quantity', 'Discount', 'Refund Value', 'Return Date', 'Staff'];
       const rows = irReportData.data.map((item) => [
+        `"${item.returnNumber || item.returnId || 'RET-GEN'}"`,
         `"${item.invoiceNumber || ''}"`,
         `"${item.invoiceDate || ''}"`,
         `"${item.customerName || ''}"`,
@@ -4410,6 +4411,7 @@ function Reports() {
                 <table className="reports-modern-table">
                   <thead>
                     <tr>
+                      <th>Return ID</th>
                       <th>Invoice No</th>
                       <th>Invoice Date</th>
                       <th>Customer</th>
@@ -4426,6 +4428,11 @@ function Reports() {
                     {irReportData?.data && irReportData.data.length > 0 ? (
                       irReportData.data.map((item, idx) => (
                         <tr key={idx}>
+                          <td>
+                            <code style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>
+                              {item.returnNumber || item.returnId || 'RET-GEN'}
+                            </code>
+                          </td>
                           <td>
                             <strong style={{ color: '#0284c7' }}>#{item.invoiceNumber}</strong>
                           </td>

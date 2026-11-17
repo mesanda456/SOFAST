@@ -1,4 +1,4 @@
-import { processInvoiceReturn, getInvoiceForReturn } from '../controllers/damageReturnController.js';
+import { processInvoiceReturn, getInvoiceForReturn, getInvoiceReturnReceipt } from '../controllers/invoiceReturnController.js';
 import { Router } from 'express';
 import {
   getInvoices,
@@ -24,6 +24,7 @@ router.get('/manual/next', getNextManualInvoiceNumber);
 router.get('/manual', getInvoices);
 router.get('/remaining-balances', getRemainingBalances);
 router.get('/return-details/:invoiceNumber', getInvoiceForReturn);
+router.get('/return-receipt/:returnNumber', getInvoiceReturnReceipt);
 router.post('/:invoiceNumber/return', processInvoiceReturn);
 router.post('/return', processInvoiceReturn);
 router.get('/', getInvoices);

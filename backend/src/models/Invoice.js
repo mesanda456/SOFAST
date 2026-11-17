@@ -124,6 +124,11 @@ const invoiceLineItemSchema = new mongoose.Schema({
     trim: true,
     default: '',
   },
+  returnedQuantity: {
+    type: Number,
+    default: 0,
+    min: 0,
+  },
 });
 
 /**
@@ -315,6 +320,19 @@ const invoiceSchema = new mongoose.Schema(
     isCompleted: {
       type: Boolean,
       default: true,
+    },
+    hasReturns: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    totalReturnedAmount: {
+      type: Number,
+      default: 0,
+    },
+    returnReferenceNumbers: {
+      type: [String],
+      default: [],
     },
   },
   {

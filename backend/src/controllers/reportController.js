@@ -5,6 +5,7 @@ import User from '../models/User.js';
 import Settlement from '../models/Settlement.js';
 import Grn from '../models/Grn.js';
 import CustomerDamageReturn from '../models/CustomerDamageReturn.js';
+import InvoiceReturn from '../models/InvoiceReturn.js';
 import SupplierReturn from '../models/SupplierReturn.js';
 import Supplier from '../models/Supplier.js';
 import Customer from '../models/Customer.js';
@@ -693,9 +694,56 @@ export const getInvoiceReturnsReport = async (req, res, next) => {
           $or: [dateQuery, createdQuery]
         };
 
-        // 1. Fetch from CustomerDamageReturn collection
+        const seenReturnKeys = new Set();
+
+        // 1. Fetch from InvoiceReturn collection (primary audit trail for invoice item returns)
+        const invoiceReturns = await InvoiceReturn.find(combinedDateQuery).sort({ date: -1, createdAt: -1 }).lean();
+        invoiceReturns.forEach((ret) => {
+          const rawDate = ret.date || ret.createdAt;
+          const dateStr = rawDate ? new Date(rawDate).toLocaleDateString('en-GB') : '';
+          const invDateStr = ret.originalInvoiceDate ? new Date(ret.originalInvoiceDate).toLocaleDateString('en-GB') : dateStr;
+          const cusName = ret.customerName || 'Walk-in Customer';
+          const staffMember = ret.processedBy || 'PC004';
+          const returnNum = ret.returnNumber || ret.returnId || 'RET-GEN';
+          seenReturnKeys.add(returnNum);
+
+          (ret.items || []).forEach((itm, idx) => {
+            const qty = Number(itm.returnQuantity || itm.returnedQuantity || 1);
+            const unitPrice = Number(itm.unitPrice || 0);
+            const refundVal = Number(itm.refundAmount !== undefined ? itm.refundAmount : (unitPrice * qty));
+
+            returnItems.push({
+              _id: `${ret._id}_${itm.itemCode || idx}`,
+              returnNumber: returnNum,
+              returnId: returnNum,
+              invoiceNumber: ret.originalInvoiceNumber || 'INV-GEN',
+              invoiceDate: invDateStr,
+              customerName: cusName,
+              itemCode: itm.itemCode || itm.sku || 'ITEM-GEN',
+              description: itm.description || itm.itemName || 'Returned Item',
+              quantity: -Math.abs(qty),
+              returnQuantity: qty,
+              unitPrice,
+              discount: Number(itm.discountPercentage || 0),
+              value: -Math.abs(refundVal),
+              refundAmount: refundVal,
+              returnDate: dateStr,
+              rawDate: rawDate ? new Date(rawDate).toISOString().slice(0, 10) : '',
+              staff: staffMember,
+              reason: ret.returnReason || 'Customer Return',
+            });
+          });
+        });
+
+        // 2. Fetch from CustomerDamageReturn collection (skipping items already logged from InvoiceReturn)
         const custReturns = await CustomerDamageReturn.find(combinedDateQuery).lean();
         custReturns.forEach((cdr) => {
+          const retNum = cdr.returnNumber || 'CDR-GEN';
+          const baseRetNum = retNum.split('-').slice(0, 2).join('-');
+          if (seenReturnKeys.has(retNum) || seenReturnKeys.has(baseRetNum)) {
+            return; // Skip duplicate already tracked in InvoiceReturn
+          }
+
           const rawDate = cdr.date || cdr.createdAt;
           const dateStr = rawDate ? new Date(rawDate).toLocaleDateString('en-GB') : '';
           const invDateStr = cdr.invoiceDate ? new Date(cdr.invoiceDate).toLocaleDateString('en-GB') : dateStr;
@@ -706,16 +754,19 @@ export const getInvoiceReturnsReport = async (req, res, next) => {
 
           returnItems.push({
             _id: cdr._id,
-            returnNumber: cdr.returnNumber || 'CDR-GEN',
+            returnNumber: retNum,
+            returnId: retNum,
             invoiceNumber: cdr.invoiceNumber || 'INV-GEN',
             invoiceDate: invDateStr,
             customerName: cdr.customerName || 'Walk-in Customer',
             itemCode: itm.itemCode || itm.code || 'ITEM-GEN',
             description: itm.description || 'Returned Part',
             quantity: -Math.abs(qty),
+            returnQuantity: qty,
             unitPrice,
             discount: 0,
             value: -Math.abs(val),
+            refundAmount: val,
             returnDate: dateStr,
             rawDate: rawDate ? new Date(rawDate).toISOString().slice(0, 10) : '',
             staff: cdr.createdBy || cdr.staff || 'cashier',
@@ -723,7 +774,7 @@ export const getInvoiceReturnsReport = async (req, res, next) => {
           });
         });
 
-        // 2. Fetch from returnnotes collection
+        // 3. Fetch from returnnotes collection
         const returnNotes = await mongoose.connection.db
           .collection('returnnotes')
           .find(combinedDateQuery)

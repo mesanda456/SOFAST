@@ -48,6 +48,9 @@ function Invoice() {
   const [lastProcessedReturn, setLastProcessedReturn] = useState(null);
   const [isReturnPrintMode, setIsReturnPrintMode] = useState(false);
   const invoiceNumberInputRef = useRef(null);
+  const lastInvoiceEnterTimeRef = useRef(0);
+  const isInvoiceSearchRunningRef = useRef(false);
+  const consecutiveEnterCountRef = useRef(0);
   const [invoiceSearchState, setInvoiceSearchState] = useState({
     status: 'idle', // 'idle' | 'searching' | 'matched' | 'not_found'
     matchedInvoiceNumber: '',
@@ -1349,9 +1352,10 @@ function Invoice() {
     showNotification('Exited Invoice Return Mode.', 'info');
   };
 
-  // Keyboard shortcut handler for Invoice Number field:
-  // First Enter: Search and validate the invoice number in MongoDB.
-  // Second Enter: Open the matching invoice in Return Mode.
+  // Double-Enter Trigger & Keyboard Handler for Invoice Number field:
+  // - Pressing Enter once: Performs standard invoice search/lookup and loads invoice details.
+  // - Pressing Enter twice consecutively (within 600ms threshold or after invoice is loaded): Initiates Return Mode.
+  // - Validates that invoice exists and has not already been fully returned before opening Return Mode.
   const handleInvoiceNumberKeyDown = async (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1359,29 +1363,70 @@ function Invoice() {
 
       const inputVal = String(invoiceHeader.invoiceNumber || '').trim();
       if (!inputVal) {
-        showNotification('Please enter an Invoice Number', 'warning');
+        showNotification('Please enter an Invoice Number to search.', 'warning');
         return;
       }
 
-      // Second Enter: If invoice was already validated and matches inputVal, open Return Mode!
+      const now = Date.now();
+      const timeSinceLastEnter = now - (lastInvoiceEnterTimeRef.current || 0);
+      lastInvoiceEnterTimeRef.current = now;
+      const isConsecutiveQuickEnter = timeSinceLastEnter > 0 && timeSinceLastEnter < 600;
+
+      // Case 1: Invoice was ALREADY searched and matched on screen.
+      // Pressing Enter now triggers Return Mode immediately!
       if (
         invoiceSearchState.status === 'matched' &&
         invoiceSearchState.matchedInvoiceNumber.toUpperCase() === inputVal.toUpperCase()
       ) {
-        handleActivateReturnMode(inputVal, invoiceSearchState.matchedInvoiceData);
+        const cachedData = invoiceSearchState.matchedInvoiceData;
+        const allFullyReturned =
+          cachedData?.allFullyReturned ||
+          (cachedData?.lineItems &&
+            cachedData.lineItems.length > 0 &&
+            cachedData.lineItems.every((it) => it.availableReturnQuantity === 0));
+
+        if (allFullyReturned) {
+          showNotification(
+            `All items on Invoice #${inputVal} have already been fully returned. Cannot initiate return.`,
+            'warning'
+          );
+          return;
+        }
+
+        handleActivateReturnMode(inputVal, cachedData);
         return;
       }
 
-      // First Enter: Search and validate the invoice number against MongoDB
+      // If a search is already in flight, record rapid second Enter
+      if (isInvoiceSearchRunningRef.current) {
+        if (isConsecutiveQuickEnter) {
+          consecutiveEnterCountRef.current = (consecutiveEnterCountRef.current || 1) + 1;
+        }
+        return;
+      }
+
+      // Case 2: First Enter or Rapid Double-Enter initiation
       try {
         setLoading(true);
+        isInvoiceSearchRunningRef.current = true;
+        consecutiveEnterCountRef.current = 1;
         showNotification(`Searching for Invoice '${inputVal}'...`, 'info');
+
         const returnData = await fetchInvoiceReturnData(inputVal);
-        const { invoice } = returnData;
-        if (invoice.isManualInvoice || invoice.invoiceType === 'Manual' || String(invoice.invoiceNumber || '').toUpperCase().startsWith('MAN-')) {
-          showNotification(`Invoice '${inputVal}' is a Manual Invoice. Please use the Manual Invoice screen to manage manual invoices.`, 'warning');
+        const { invoice, lineItems } = returnData;
+
+        if (
+          invoice.isManualInvoice ||
+          invoice.invoiceType === 'Manual' ||
+          String(invoice.invoiceNumber || '').toUpperCase().startsWith('MAN-')
+        ) {
+          showNotification(
+            `Invoice '${inputVal}' is a Manual Invoice. Please use the Manual Invoice screen to manage manual invoices.`,
+            'warning'
+          );
           return;
         }
+
         const canonicalNum = invoice.invoiceNumber || String(invoice.no || inputVal);
 
         // Load original invoice details onto screen so user sees the validated invoice
@@ -1393,25 +1438,81 @@ function Invoice() {
           matchedInvoiceData: returnData,
         });
 
-        showNotification(
-          `Invoice #${canonicalNum} validated. Press Enter again or click Return to open Return Mode.`,
-          'info'
-        );
+        const allFullyReturned =
+          returnData?.allFullyReturned ||
+          (lineItems &&
+            lineItems.length > 0 &&
+            lineItems.every((it) => it.availableReturnQuantity === 0));
+
+        // If double Enter occurred within 600ms threshold or second enter arrived while loading
+        if (isConsecutiveQuickEnter || consecutiveEnterCountRef.current > 1) {
+          if (allFullyReturned) {
+            showNotification(
+              `All items on Invoice #${canonicalNum} have already been fully returned. Cannot initiate return.`,
+              'warning'
+            );
+          } else {
+            handleActivateReturnMode(canonicalNum, returnData);
+          }
+        } else {
+          // Single Enter: invoice loaded, ready for next enter or review
+          if (allFullyReturned) {
+            showNotification(
+              `Invoice #${canonicalNum} loaded. All items have already been fully returned.`,
+              'warning'
+            );
+          } else {
+            showNotification(
+              `Invoice #${canonicalNum} loaded. Press Enter again to initiate Return Mode.`,
+              'info'
+            );
+          }
+        }
       } catch (err) {
         setInvoiceSearchState({
           status: 'not_found',
           matchedInvoiceNumber: inputVal,
           matchedInvoiceData: null,
         });
-        showNotification(err.response?.data?.message || err.message || 'Invoice not found.', 'error');
+        showNotification(err.response?.data?.message || err.message || `Invoice '${inputVal}' not found.`, 'error');
       } finally {
         setLoading(false);
+        isInvoiceSearchRunningRef.current = false;
+        consecutiveEnterCountRef.current = 0;
       }
     } else if (e.key === 'Escape') {
       if (isReturnMode) {
         handleExitReturnMode();
       }
     }
+  };
+
+  // One-click helper: Select all available item return quantities
+  const handleReturnAllItems = () => {
+    setReturnItems((prev) =>
+      prev.map((it) => {
+        if (!it.canReturn || it.availableReturnQuantity <= 0) return it;
+        const lineVal = Math.round(it.availableReturnQuantity * it.effectiveUnitPrice * 100) / 100;
+        return {
+          ...it,
+          returnQuantity: it.availableReturnQuantity,
+          returnValue: lineVal,
+        };
+      })
+    );
+    showNotification('All available item quantities selected for return.', 'info');
+  };
+
+  // Helper: Clear return quantities in Return Mode
+  const handleClearReturnQuantities = () => {
+    setReturnItems((prev) =>
+      prev.map((it) => ({
+        ...it,
+        returnQuantity: '',
+        returnValue: 0,
+      }))
+    );
+    showNotification('Return quantities cleared.', 'info');
   };
 
   // Handle return quantity change in Return Mode table
@@ -3790,12 +3891,12 @@ function Invoice() {
         <div className="thermal-receipt-dashed"></div>
 
         {/* 2. Clear Document Heading */}
-        <div className="thermal-return-banner" style={{ textAlign: 'center', padding: '2px 0' }}>
-          <div className="thermal-return-heading" style={{ fontSize: '15px', fontWeight: '900', letterSpacing: '0.5px' }}>
-            SALES RETURN / RETURN BILL
+        <div className="thermal-return-banner" style={{ textAlign: 'center', padding: '4px 0' }}>
+          <div className="thermal-return-heading" style={{ fontSize: '17px', fontWeight: '900', letterSpacing: '0.8px' }}>
+            RETURN RECEIPT
           </div>
-          <div className="thermal-return-subheading" style={{ fontSize: '10px', fontStyle: 'italic', color: '#333' }}>
-            (Customer Item Return &amp; Refund Voucher)
+          <div className="thermal-return-subheading" style={{ fontSize: '11px', fontWeight: 'bold', color: '#111' }}>
+            (CREDIT NOTE / REFUND VOUCHER)
           </div>
         </div>
 
@@ -3976,8 +4077,8 @@ function Invoice() {
         <div className="thermal-receipt-dashed"></div>
 
         {/* 7. Footer Notice */}
-        <div className="thermal-receipt-notice" style={{ fontWeight: 'bold', fontSize: '10px' }}>
-          *** OFFICIAL RETURN BILL — RETAIN FOR RECORDS ***
+        <div className="thermal-receipt-notice" style={{ fontWeight: 'bold', fontSize: '10.5px' }}>
+          *** OFFICIAL RETURN RECEIPT — RETAIN FOR RECORDS ***
         </div>
       </div>
     );
@@ -5086,12 +5187,30 @@ function Invoice() {
                     </span>
                   )}
                 </div>
-                <div className="sofast-return-banner-right">
+                <div className="sofast-return-banner-right" style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="sofast-action-pill-btn"
+                    onClick={handleReturnAllItems}
+                    style={{ background: '#0284c7', color: '#fff', border: '1px solid #0369a1', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', cursor: 'pointer', fontWeight: 'bold' }}
+                    title="Return maximum available quantities for all items"
+                  >
+                    ↩ Return All Items
+                  </button>
+                  <button
+                    type="button"
+                    className="sofast-action-pill-btn"
+                    onClick={handleClearReturnQuantities}
+                    style={{ background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1', padding: '3px 8px', borderRadius: '4px', fontSize: '11px', cursor: 'pointer' }}
+                    title="Clear entered return quantities"
+                  >
+                    Clear
+                  </button>
                   <button
                     type="button"
                     className="sofast-exit-return-btn"
                     onClick={handleExitReturnMode}
-                    title="Exit Return Mode and switch back to normal sales invoice"
+                    title="Exit Return Mode and switch back to normal sales invoice (Esc)"
                   >
                     ✕ Exit Return Mode
                   </button>
@@ -5101,15 +5220,15 @@ function Invoice() {
               <table className="sofast-grid-table sofast-return-grid-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '110px' }}>Item Code</th>
-                    <th style={{ minWidth: '260px' }}>Description</th>
-                    <th style={{ width: '90px', textAlign: 'right' }}>Original Sold Quantity</th>
-                    <th style={{ width: '90px', textAlign: 'right' }}>Previously Returned Quantity</th>
-                    <th style={{ width: '95px', textAlign: 'right' }}>Remaining Returnable Quantity</th>
-                    <th style={{ width: '85px', textAlign: 'center' }}>Return Quantity</th>
-                    <th style={{ width: '85px', textAlign: 'right' }}>Selling Price</th>
+                    <th style={{ width: '110px' }}>SKU (Item Code)</th>
+                    <th style={{ minWidth: '240px' }}>Item Name (Description)</th>
+                    <th style={{ width: '90px', textAlign: 'right' }}>Unit Price</th>
+                    <th style={{ width: '90px', textAlign: 'right' }}>Purchased Qty</th>
+                    <th style={{ width: '90px', textAlign: 'right' }}>Previously Returned</th>
+                    <th style={{ width: '95px', textAlign: 'right' }}>Remaining Returnable</th>
+                    <th style={{ width: '90px', textAlign: 'center' }}>Return Quantity</th>
                     <th style={{ width: '70px', textAlign: 'center' }}>Discount</th>
-                    <th style={{ width: '95px', textAlign: 'right' }}>Return Value</th>
+                    <th style={{ width: '100px', textAlign: 'right' }}>Refund Value</th>
                   </tr>
                 </thead>
                 <tbody>
