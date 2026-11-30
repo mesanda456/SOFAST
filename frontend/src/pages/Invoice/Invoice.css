@@ -3191,6 +3191,17 @@
   background: #1976d2 !important;
 }
 
+.sofast-btn-print-customer {
+  background: #2e7d32 !important;
+  color: #ffffff !important;
+  border: 1px solid #1b5e20 !important;
+  font-weight: bold;
+}
+
+.sofast-btn-print-customer:hover {
+  background: #388e3c !important;
+}
+
 /* ========================================================= */
 /* INVOICE ITEM COLOR PALETTE & SWATCH CONTROLS              */
 /* ========================================================= */

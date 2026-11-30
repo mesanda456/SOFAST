@@ -269,6 +269,7 @@ export const getInvoiceForReturn = async (req, res, next) => {
           dueAmount: invoice.dueAmount || 0,
           hasReturns: invoice.hasReturns || false,
           totalReturnedAmount: invoice.totalReturnedAmount || 0,
+          lineItems: enrichedLineItems,
         },
         lineItems: enrichedLineItems,
         previousReturns: existingInvoiceReturns.concat(existingCdrReturns),

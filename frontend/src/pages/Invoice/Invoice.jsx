@@ -540,9 +540,12 @@ function Invoice() {
   }, [invoiceHeader.customerCode, customersList]);
 
   // Load an existing invoice into the form (restoring all details, line items, and payment method)
-  const loadInvoiceData = (inv) => {
+  const loadInvoiceData = (inv, explicitLines = null) => {
     if (!inv) return;
     setActiveInvoiceId(inv._id);
+    const hasReturns = Boolean(inv.hasReturns);
+    const totalReturnedAmount = Number(inv.totalReturnedAmount || 0);
+
     setInvoiceHeader({
       no: inv.no !== undefined ? inv.no : '',
       invoiceNumber: inv.invoiceNumber || '',
@@ -558,32 +561,62 @@ function Invoice() {
       isManualInvoice: false,
       remark: inv.remark || inv.note || '',
       note: inv.note || inv.remark || '',
+      hasReturns,
+      totalReturnedAmount,
     });
 
-    const lines = (inv.lineItems || []).map((li) => {
+    const sourceLines = explicitLines || inv.lineItems || [];
+    const lines = sourceLines.map((li) => {
       const isLabour = li.jobType === 'Labour' || li.type === 'Labour' || Boolean(li.isService);
+      const code = li.code || li.itemCode || li.sku || (isLabour ? 'DELIVERY' : '');
+      const description = li.description || li.itemName || (isLabour ? 'Delivery Charge' : '');
+      const origQty = Number(li.quantity !== undefined ? li.quantity : (li.qty !== undefined ? li.qty : (li.purchasedQuantity || 1)));
+      const retQty = Number(li.returnedQuantity !== undefined ? li.returnedQuantity : (li.previouslyReturnedQuantity || 0));
+      const activeQty = Math.max(0, Math.round((origQty - retQty) * 100) / 100);
+      const isFullyReturned = retQty > 0 && activeQty === 0;
+      const isPartiallyReturned = retQty > 0 && activeQty > 0;
+
+      const unitRate = li.rate !== undefined && li.rate !== null && li.rate !== '' ? Number(li.rate) : Number(li.price || li.unitPrice || li.sellingPrice || 0);
+      const unitPrice = Number(li.sellingPrice !== undefined ? li.sellingPrice : (li.price || li.unitPrice || unitRate));
+      const discPct = Number(li.discountPercentage || 0);
+      const discAmt = Number(li.discountAmount || 0);
+
+      let activeLineValue = 0;
+      if (!isFullyReturned) {
+        if (retQty > 0) {
+          activeLineValue = Math.round(unitPrice * activeQty * 100) / 100;
+        } else {
+          activeLineValue = Number(li.finalPrice !== undefined ? li.finalPrice : (li.value || (unitPrice * origQty)));
+        }
+      }
+
       return {
-        code: li.code || li.itemCode || (isLabour ? 'DELIVERY' : ''),
-        description: li.description || (isLabour ? 'Delivery Charge' : ''),
+        code,
+        description,
         color: li.color || '',
         jobType: isLabour ? 'Labour' : (li.jobType || 'Material'),
         type: isLabour ? 'Labour' : (li.type || 'Material'),
         isService: isLabour,
         location: isLabour ? '-' : (li.location || 'Main Store'),
-        quantity: Number(li.quantity || li.qty || 1),
-        price: Number(li.price || li.unitPrice || 0),
-        rate: li.rate !== undefined && li.rate !== null && li.rate !== '' ? String(li.rate) : String(li.price || li.unitPrice || 0),
-        discountPercentage: li.discountPercentage !== undefined ? Number(li.discountPercentage) : 0,
-        discountAmount: li.discountAmount !== undefined ? Number(li.discountAmount) : 0,
-        finalPrice: Number(li.finalPrice !== undefined ? li.finalPrice : (li.value || 0)),
+        quantity: activeQty, // active remaining quantity
+        originalQuantity: origQty,
+        returnedQuantity: retQty,
+        isFullyReturned,
+        isPartiallyReturned,
+        price: unitPrice,
+        sellingPrice: unitPrice,
+        rate: unitRate.toFixed(2),
+        discountPercentage: discPct,
+        discountAmount: discAmt,
+        finalPrice: activeLineValue,
+        value: activeLineValue,
+        total: activeLineValue,
         itemCost: isLabour ? '-' : Number(li.itemCost || 0),
         lastGrn: isLabour ? '-' : (li.lastGrn || ''),
         lastGrnDate: isLabour ? '-' : (li.lastGrnDate || ''),
         masterPack: String(li.masterPack || '1'),
         rateType: li.rateType || 'Retail',
         mpCost: isLabour ? 0 : Number(li.mpCost || 0),
-        value: Number(li.value || li.finalPrice || 0),
-        total: Number(li.total || li.finalPrice || 0),
         balance: isLabour ? '-' : (li.balance !== undefined ? li.balance : (li.availableQty || 0)),
         availableQty: isLabour ? '-' : (li.availableQty !== undefined ? li.availableQty : (li.balance || 0)),
       };
@@ -1166,18 +1199,39 @@ function Invoice() {
   };
 
   // Select Invoice from Lookup Modal
-  const handleSelectInvoiceFromLookup = (inv) => {
+  const handleSelectInvoiceFromLookup = async (inv) => {
     if (inv.isManualInvoice || inv.invoiceType === 'Manual' || String(inv.invoiceNumber || '').toUpperCase().startsWith('MAN-')) {
       showNotification(`Invoice '${inv.invoiceNumber}' is a Manual Invoice. Please use the Manual Invoice screen to manage manual invoices.`, 'warning');
       return;
     }
-    loadInvoiceData(inv);
     const invNum = inv.invoiceNumber || String(inv.no || '');
+    setLookupModal({ isOpen: false, type: null, title: '', search: '' });
+
+    try {
+      setLoading(true);
+      const returnData = await fetchInvoiceReturnData(invNum);
+      if (returnData && returnData.invoice) {
+        loadInvoiceData(returnData.invoice, returnData.lineItems);
+        setInvoiceSearchState({
+          status: 'matched',
+          matchedInvoiceNumber: invNum,
+          matchedInvoiceData: returnData,
+        });
+        showNotification(`Loaded Invoice #${invNum}`, 'success');
+        return;
+      }
+    } catch {
+      // Fallback to loading inv directly
+    } finally {
+      setLoading(false);
+    }
+
+    loadInvoiceData(inv);
     setInvoiceSearchState({
       status: 'matched',
       matchedInvoiceNumber: invNum,
     });
-    setLookupModal({ isOpen: false, type: null, title: '', search: '' });
+    showNotification(`Loaded Invoice #${invNum}`, 'success');
   };
 
   // Handle typing in Invoice Number field
@@ -1264,7 +1318,7 @@ function Invoice() {
     const canonicalNum = invoice.invoiceNumber || String(invoice.no || queryNum);
 
     // Load original invoice details into header and form
-    loadInvoiceData(invoice);
+    loadInvoiceData(invoice, lineItems);
 
     // If invoice has prior return records in MongoDB, prepare lastReturnNumber and printable return history
     if (previousReturns && previousReturns.length > 0) {
@@ -1457,7 +1511,7 @@ function Invoice() {
         const canonicalNum = invoice.invoiceNumber || String(invoice.no || inputVal);
 
         // Load original invoice details onto screen so user sees the validated invoice
-        loadInvoiceData(invoice);
+        loadInvoiceData(invoice, lineItems);
 
         setInvoiceSearchState({
           status: 'matched',
@@ -1776,7 +1830,7 @@ function Invoice() {
         const refreshedData = await fetchInvoiceReturnData(invNum).catch(() => null);
         if (refreshedData) {
           const { invoice, lineItems } = refreshedData;
-          loadInvoiceData(invoice);
+          loadInvoiceData(invoice, lineItems);
 
           const updatedReturnItems = (lineItems || []).map((li) => {
             const soldQty = Number(li.purchasedQuantity || 0);
@@ -3355,6 +3409,12 @@ function Invoice() {
 
 // Note: handleBillPrint is unified with handleSaveAndPrint
 
+  // Print updated customer bill for an invoice that has returns or after return is processed
+  const handlePrintUpdatedCustomerBill = () => {
+    setIsReturnPrintMode(false);
+    handlePrint();
+  };
+
   // Print Invoice (Dual formats: 80mm Thermal Receipt or A4 Cash Invoice)
   const handlePrint = async (formatOverride = null) => {
     setIsReturnPrintMode(false);
@@ -3364,6 +3424,7 @@ function Invoice() {
     }
 
     const activeFormat = formatOverride || printFormat;
+    const isReprintExisting = Boolean(activeInvoiceId);
 
     // Safety guard: Ensure invoice is saved before printing if not yet saved
     if (!activeInvoiceId) {
@@ -3411,12 +3472,14 @@ function Invoice() {
         styleTag.parentNode.removeChild(styleTag);
       }
       setPreviewModalOpen(false);
-      // Automatically reset to a fresh new blank invoice for the next customer
-      handleNew(true);
-      setTimeout(() => {
-        itemCodeInputRef.current?.focus();
-        itemCodeInputRef.current?.select();
-      }, 150);
+      // Automatically reset to a fresh new blank invoice for the next customer only if not reprinting an existing viewed bill
+      if (!isReprintExisting) {
+        handleNew(true);
+        setTimeout(() => {
+          itemCodeInputRef.current?.focus();
+          itemCodeInputRef.current?.select();
+        }, 150);
+      }
     };
 
     window.addEventListener('afterprint', transitionToNewBill, { once: true });
@@ -3452,8 +3515,7 @@ function Invoice() {
         handleCreateInvoiceButtonClick();
       } else if (e.key === 'F3') {
         e.preventDefault();
-        const nextJob = invoiceHeader.jobType === 'Material' ? 'Labour' : 'Material';
-        handleJobTypeChange(nextJob);
+        handlePrint();
       } else if (e.key === 'F4') {
         e.preventDefault();
         setLookupModal({
@@ -3588,7 +3650,9 @@ function Invoice() {
 
     const grossTotal = lineItems.reduce((acc, item) => {
       const p = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
-      const q = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
+      const q = item.quantity !== undefined && item.quantity !== null && item.quantity !== ''
+        ? Number(item.quantity)
+        : (item.qty !== undefined && item.qty !== null && item.qty !== '' ? Number(item.qty) : 0);
       return acc + (p * q);
     }, 0);
     const calculatedDiscount = (grossTotal - amountToPay) > 0 ? (grossTotal - amountToPay) : specialDiscVal;
@@ -3643,7 +3707,9 @@ function Invoice() {
             </div>
           ) : (
             sortedPrintLineItems.map((item, idx) => {
-              const itemQty = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
+              const itemQty = item.quantity !== undefined && item.quantity !== null && item.quantity !== ''
+                ? Number(item.quantity)
+                : (item.qty !== undefined && item.qty !== null && item.qty !== '' ? Number(item.qty) : 0);
               const itemRate = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
               const itemTotal = parseFloat(item.value !== undefined && item.value !== '' ? item.value : (item.finalPrice !== undefined ? item.finalPrice : itemRate * itemQty)) || 0;
               const grossLine = itemRate * itemQty;
@@ -3652,25 +3718,30 @@ function Invoice() {
               const hasLoc = loc && loc !== '-' && loc.toLowerCase() !== 'main store';
               const code = String(item.code || item.itemCode || '').trim();
               const desc = String(item.description || item.name || '').trim();
+              const isRet = item.isFullyReturned || (item.returnedQuantity > 0 && itemQty === 0);
 
               // Row 1: [LocationCode]-[ItemCode] - [ItemDescription]
-              const row1Text = (item.jobType === 'Labour' || item.isService)
+              let row1Text = (item.jobType === 'Labour' || item.isService)
                 ? (desc || 'Delivery Charge')
                 : hasLoc
                   ? `${loc}-${code} - ${desc}${item.color ? ` (${item.color})` : ''}`
                   : `${code ? `${code} - ` : ''}${desc}${item.color ? ` (${item.color})` : ''}`;
 
+              if (isRet) {
+                row1Text += ' [RETURNED]';
+              }
+
               return (
-                <div key={idx} className="thermal-item-block" style={{ marginBottom: '3px' }}>
+                <div key={idx} className="thermal-item-block" style={{ marginBottom: '3px', opacity: isRet ? 0.75 : 1 }}>
                   {/* Row 1 */}
-                  <div style={{ fontSize: '11px', fontWeight: 'bold', wordBreak: 'break-word', lineHeight: '1.2' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 'bold', wordBreak: 'break-word', lineHeight: '1.2', color: isRet ? '#666' : '#000' }}>
                     {row1Text}
                   </div>
                   {/* Row 2: [Qty] x [Rate] (Dis: ...) (indented/centered) and [LineAmount] (right-aligned) */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', marginTop: '1px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', marginTop: '1px', color: isRet ? '#666' : '#000' }}>
                     <span style={{ paddingLeft: '18px' }}>
                       {itemQty.toFixed(2)} &nbsp;&nbsp;x&nbsp;&nbsp; {itemRate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      {lineDisc > 0 && (
+                      {lineDisc > 0 && !isRet && (
                         <span style={{ marginLeft: '6px', fontSize: '10px', color: '#222' }}>
                           (Dis: {lineDisc.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
                         </span>
@@ -3705,6 +3776,15 @@ function Invoice() {
               })}
             </span>
           </div>
+
+          {(invoiceHeader.hasReturns || Number(invoiceHeader.totalReturnedAmount || 0) > 0) && (
+            <div className="thermal-receipt-total-row" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: '#b91c1c' }}>
+              <span>Total Returned:</span>
+              <span style={{ fontWeight: 'bold' }}>
+                -Rs. {Number(invoiceHeader.totalReturnedAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+            </div>
+          )}
 
           <div className="thermal-receipt-dashed"></div>
 
@@ -3754,7 +3834,9 @@ function Invoice() {
 
     const grossTotal = lineItems.reduce((acc, item) => {
       const p = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
-      const q = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
+      const q = item.quantity !== undefined && item.quantity !== null && item.quantity !== ''
+        ? Number(item.quantity)
+        : (item.qty !== undefined && item.qty !== null && item.qty !== '' ? Number(item.qty) : 0);
       return acc + (p * q);
     }, 0);
     const calculatedDiscount = (grossTotal - amountToPay) > 0 ? (grossTotal - amountToPay) : specialDiscVal;
@@ -3841,7 +3923,9 @@ function Invoice() {
               </tr>
             ) : (
               sortedPrintLineItems.map((item, idx) => {
-                const itemQty = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
+                const itemQty = item.quantity !== undefined && item.quantity !== null && item.quantity !== ''
+                  ? Number(item.quantity)
+                  : (item.qty !== undefined && item.qty !== null && item.qty !== '' ? Number(item.qty) : 0);
                 const itemRate = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
                 const itemTotal = parseFloat(item.value !== undefined && item.value !== '' ? item.value : (item.finalPrice !== undefined ? item.finalPrice : itemRate * itemQty)) || 0;
                 const grossLine = itemRate * itemQty;
@@ -3851,19 +3935,21 @@ function Invoice() {
                 const hasLoc = loc && loc !== '-' && loc.toLowerCase() !== 'main store';
                 const code = String(item.code || item.itemCode || '').trim();
                 const desc = String(item.description || item.name || '').trim();
+                const isRet = item.isFullyReturned || (item.returnedQuantity > 0 && itemQty === 0);
 
                 const locaDisplay = hasLoc ? `${loc} ${code}` : code;
+                const descDisplay = isRet ? `${desc} [RETURNED]` : desc;
 
                 return (
-                  <tr key={idx} className="a4-tr-item">
+                  <tr key={idx} className="a4-tr-item" style={isRet ? { color: '#666' } : {}}>
                     <td className="a4-td-loca">{locaDisplay}</td>
-                    <td className="a4-td-desc">{desc}</td>
+                    <td className="a4-td-desc">{descDisplay}</td>
                     <td className="a4-td-qty">{itemQty.toFixed(2)}</td>
                     <td className="a4-td-rate">
                       {itemRate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="a4-td-disc">
-                      {lineDisc > 0
+                      {lineDisc > 0 && !isRet
                         ? lineDisc.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                         : '0.00'}
                     </td>
@@ -3886,6 +3972,14 @@ function Invoice() {
                 {Number(calculatedDiscount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
+            {(invoiceHeader.hasReturns || Number(invoiceHeader.totalReturnedAmount || 0) > 0) && (
+              <div className="a4-discount-line" style={{ marginTop: '4px', color: '#b91c1c' }}>
+                <span className="a4-total-lbl">Total Returned:</span>
+                <span className="a4-total-val">
+                  Rs. {Number(invoiceHeader.totalReturnedAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            )}
             <div className="a4-remark-line" style={{ marginTop: '8px' }}>
               <span className="a4-total-lbl">Remark:</span>
               <span className="a4-total-val" style={{ marginLeft: '6px' }}>{remarkDisplay}</span>
@@ -4484,6 +4578,15 @@ function Invoice() {
                     title="Save invoice to database, update stock, and print bill (Enter / Click)"
                   >
                     Save
+                  </button>
+                  <button
+                    type="button"
+                    className="sofast-classic-btn print"
+                    onClick={() => handlePrint()}
+                    disabled={lineItems.length === 0}
+                    title="Print or Reprint Invoice Bill (F3)"
+                  >
+                    Print (F3)
                   </button>
                   <button
                     type="button"
@@ -5407,36 +5510,56 @@ function Invoice() {
                     lineItems.map((item, index) => {
                       const itemRate = Number(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0));
                       const itemPrice = Number(item.sellingPrice || item.price || itemRate);
-                      const itemQty = Number(item.quantity || 0);
+                      const itemQty = Number(item.quantity !== undefined ? item.quantity : 0);
                       const itemVal = Number(item.finalPrice !== undefined ? item.finalPrice : (item.value || 0));
                       const itemLoc = item.isService || item.jobType === 'Labour'
                         ? '-'
                         : (item.location || 'Main Store');
+                      const isRet = item.isFullyReturned || (item.returnedQuantity > 0 && itemQty === 0);
+                      const isPartRet = item.isPartiallyReturned || (item.returnedQuantity > 0 && itemQty > 0);
 
                       return (
                         <tr
                           key={index}
-                          className={selectedLineIndex === index ? 'selected-row' : ''}
+                          className={`${selectedLineIndex === index ? 'selected-row' : ''} ${isRet ? 'returned-item-row' : ''}`}
+                          style={isRet ? { opacity: 0.65, backgroundColor: '#f9fafb' } : {}}
                           onClick={() => handleRowClick(index)}
-                          title="Click to edit, Double click to remove"
-                          onDoubleClick={(e) => handleRemoveLineItem(index, e)}
+                          title={isRet ? 'Item has been fully returned' : 'Click to edit, Double click to remove'}
+                          onDoubleClick={(e) => !isRet && handleRemoveLineItem(index, e)}
                         >
                           <td className="sofast-cell-code" style={{ fontWeight: 'bold' }}>{item.code}</td>
-                          <td style={{ wordBreak: 'break-word' }}>{item.description}</td>
+                          <td style={{ wordBreak: 'break-word', color: isRet ? '#6b7280' : 'inherit' }}>
+                            {item.description}
+                            {isRet && (
+                              <span style={{ marginLeft: '6px', fontSize: '10px', background: '#fee2e2', color: '#b91c1c', padding: '1px 5px', borderRadius: '3px', fontWeight: 'bold' }}>
+                                RETURNED
+                              </span>
+                            )}
+                            {isPartRet && (
+                              <span style={{ marginLeft: '6px', fontSize: '10px', background: '#fef3c7', color: '#92400e', padding: '1px 5px', borderRadius: '3px', fontWeight: 'bold' }}>
+                                PARTIAL RET ({item.returnedQuantity} ret)
+                              </span>
+                            )}
+                          </td>
                           <td style={{ color: itemLoc === '-' ? '#888' : '#000080', fontWeight: itemLoc !== '-' ? '600' : 'normal' }}>
                             {itemLoc}
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             {itemPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
-                          <td style={{ textAlign: 'center', fontWeight: 'bold' }}>
+                          <td style={{ textAlign: 'center', fontWeight: 'bold', color: isRet ? '#6b7280' : 'inherit' }}>
                             {itemQty}
+                            {item.returnedQuantity > 0 && (
+                              <span style={{ display: 'block', fontSize: '10px', color: '#b91c1c', fontWeight: 'normal' }}>
+                                (-{item.returnedQuantity})
+                              </span>
+                            )}
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             {(() => {
                               const gross = itemRate * itemQty;
                               const disc = Math.max(0, parseFloat((gross - itemVal).toFixed(2)));
-                              if (disc > 0) {
+                              if (disc > 0 && !isRet) {
                                 return (
                                   <span>
                                     {item.discountPercentage ? `${item.discountPercentage}% ` : ''}
@@ -5449,7 +5572,7 @@ function Invoice() {
                               return item.discountPercentage ? `${item.discountPercentage}%` : (item.discountAmount > 0 ? Number(item.discountAmount).toFixed(2) : '0%');
                             })()}
                           </td>
-                          <td style={{ textAlign: 'right', fontWeight: 'bold', color: selectedLineIndex === index ? '#ffffff' : '#000080' }}>
+                          <td style={{ textAlign: 'right', fontWeight: 'bold', color: selectedLineIndex === index ? '#ffffff' : (isRet ? '#9ca3af' : '#000080') }}>
                             {itemVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </td>
                         </tr>
@@ -5503,14 +5626,24 @@ function Invoice() {
                   Exit Return Mode
                 </button>
                 {lastProcessedReturn && (
-                  <button
-                    type="button"
-                    className="sofast-bottom-btn sofast-btn-reprint-return"
-                    onClick={() => handlePrintReturnBill()}
-                    title="Reprint the Return Bill for this invoice without modifying records"
-                  >
-                    🖨 Reprint Return Bill
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="sofast-bottom-btn sofast-btn-reprint-return"
+                      onClick={() => handlePrintReturnBill()}
+                      title="Reprint the Return Bill for this invoice without modifying records"
+                    >
+                      🖨 Reprint Return Bill
+                    </button>
+                    <button
+                      type="button"
+                      className="sofast-bottom-btn sofast-btn-print-customer"
+                      onClick={handlePrintUpdatedCustomerBill}
+                      title="Print updated customer bill showing remaining items"
+                    >
+                      🖨️ Print Customer Bill
+                    </button>
+                  </>
                 )}
               </div>
 
@@ -5555,6 +5688,15 @@ function Invoice() {
                   title="Save invoice to database, update stock, and print bill (Enter / Click)"
                 >
                   Save
+                </button>
+                <button
+                  type="button"
+                  className="sofast-bottom-btn sofast-btn-print"
+                  onClick={() => handlePrint()}
+                  disabled={loading || lineItems.length === 0}
+                  title="Print or Reprint Bill (F3)"
+                >
+                  🖨️ Print (F3)
                 </button>
                 <button
                   type="button"
