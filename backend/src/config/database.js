@@ -33,23 +33,23 @@ export const connectDatabase = async () => {
     return null;
   }
 
-  const directFallbackUri = process.env.MONGODB_FALLBACK_URI || mongoUri;
+  const directFallbackUri = process.env.MONGODB_FALLBACK_URI;
 
   try {
-    isConnecting = mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 8000 });
+    isConnecting = mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 5000 });
     const conn = await isConnecting;
     console.log(`✅ MongoDB Connected: ${conn.connection.host}/${conn.connection.name}`);
     return conn;
   } catch (error) {
-    if (error.message.includes('querySrv') || error.message.includes('ETIMEOUT')) {
-      console.warn(`⚠️  SRV DNS lookup timed out. Retrying with direct cluster nodes...`);
+    if (directFallbackUri && directFallbackUri !== mongoUri) {
+      console.warn(`⚠️  Primary MongoDB failed (${error.message}). Retrying with fallback URI...`);
       try {
         isConnecting = mongoose.connect(directFallbackUri, { serverSelectionTimeoutMS: 8000 });
         const conn = await isConnecting;
-        console.log(`✅ MongoDB Connected (Direct fallback): ${conn.connection.host}/${conn.connection.name}`);
+        console.log(`✅ MongoDB Connected (Fallback): ${conn.connection.host}/${conn.connection.name}`);
         return conn;
       } catch (fallbackErr) {
-        console.error(`❌ MongoDB Direct Connection Error: ${fallbackErr.message}`);
+        console.error(`❌ MongoDB Fallback Error: ${fallbackErr.message}`);
         return null;
       }
     }
