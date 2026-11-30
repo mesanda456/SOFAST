@@ -646,7 +646,7 @@ function Invoice() {
 
   // Helper: compute line item pricing with discount and ceiling round off
   const computeLinePricing = (
-    priceVal,
+    baseRateVal,
     qtyVal,
     discPctVal,
     discAmtVal,
@@ -655,45 +655,52 @@ function Invoice() {
     roundStep = 10,
     isRoundOff = false
   ) => {
-    const price = parseFloat(priceVal) || 0;
+    const rate = parseFloat(baseRateVal) || 0;
     const qty = Math.max(0, parseFloat(qtyVal) || 0);
     let discPct = parseFloat(discPctVal) || 0;
     let discAmt = parseFloat(discAmtVal) || 0;
 
-    const gross = Math.round(price * qty * 100) / 100;
-
+    let rawUnitDiscount = 0;
     if (source === 'amount') {
-      discPct = gross > 0 ? (discAmt / gross) * 100 : 0;
+      rawUnitDiscount = qty > 0 ? (discAmt / qty) : discAmt;
+      discPct = rate > 0 ? (rawUnitDiscount / rate) * 100 : 0;
     } else {
-      discAmt = (gross * discPct) / 100;
+      rawUnitDiscount = (rate * discPct) / 100;
+      discAmt = rawUnitDiscount * qty;
     }
 
-    let netValue = Math.max(0, gross - discAmt);
+    const rawDiscountedUnit = Math.max(0, rate - rawUnitDiscount);
 
-    // Apply Round Off rule if configured (Feature 3: Ceiling logic to next multiple of 10)
-    const opt = (roundOption || 'No Round Off').trim();
-    const shouldCeil = Boolean(isRoundOff || opt === 'Round Up' || opt === 'Up');
+    // Apply Round Off rule if configured or if any discount is applied:
+    // Core Requirement: "Part Discounted Value to be Roundoff up 10/-"
+    // Audio: "discount එක අඩු වුනාම වැඩි 10 ට price එක round off වෙන්න ඕනිනේ"
+    const opt = (roundOption || itemEntry?.roundOffOption || 'No Round Off').trim();
+    const hasDiscount = Boolean(discPct > 0 || discAmt > 0);
+    const shouldCeil = Boolean(isRoundOff || opt === 'Round Up' || opt === 'Up' || itemEntry?.is_round_off || hasDiscount);
+
+    let unitSellingPrice = rawDiscountedUnit;
     if (shouldCeil) {
-      // Formula: RoundedAmount = Math.ceil(NetAmount / 10.0) * 10
-      netValue = Math.ceil(netValue / 10.0) * 10;
-      discAmt = Math.max(0, gross - netValue);
-      if (source !== 'amount') {
-        discPct = gross > 0 ? (discAmt / gross) * 100 : discPct;
-      }
+      // Formula: RoundedAmount = Math.ceil(UnitSellingPrice / 10.0) * 10
+      unitSellingPrice = Math.ceil(rawDiscountedUnit / 10.0) * 10;
     } else if (opt === 'Round Down' || opt === 'Down') {
       const step = Number(roundStep) || 10;
-      netValue = Math.floor(netValue / step) * step;
-      discAmt = Math.max(0, gross - netValue);
+      unitSellingPrice = Math.floor(rawDiscountedUnit / step) * step;
     }
 
+    const netValue = Math.round(unitSellingPrice * qty * 100) / 100;
+    const grossTotal = Math.round(rate * qty * 100) / 100;
+    const effectiveDiscAmt = Math.max(0, grossTotal - netValue);
+    const effectiveDiscPct = grossTotal > 0 ? (effectiveDiscAmt / grossTotal) * 100 : 0;
+
     return {
-      price: priceVal,
+      rate: rate.toFixed(2),
+      price: unitSellingPrice.toFixed(2),
       quantity: qtyVal,
-      discountPercentage: discPct
-        ? (source === 'amount' ? discPct.toFixed(2) : String(discPctVal))
+      discountPercentage: hasDiscount
+        ? (source === 'percentage' && discPctVal !== '' ? String(discPctVal) : effectiveDiscPct.toFixed(2))
         : (discPctVal !== '' ? String(discPctVal) : ''),
-      discountAmount: discAmt
-        ? discAmt.toFixed(2)
+      discountAmount: hasDiscount
+        ? effectiveDiscAmt.toFixed(2)
         : (discAmtVal !== '' ? String(discAmtVal) : ''),
       finalPrice: netValue.toFixed(2),
       value: netValue.toFixed(2),
@@ -750,23 +757,28 @@ function Invoice() {
       }));
 
       // Apply customer discount if configured
-      if (match.discount && Number(match.discount) > 0 && !itemEntry.discountPercentage && itemEntry.price) {
+      if (match.discount && Number(match.discount) > 0 && !itemEntry.discountPercentage && (itemEntry.rate || itemEntry.price)) {
+        const baseRate = itemEntry.rate || itemEntry.price || '0';
+        const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
         const comp = computeLinePricing(
-          itemEntry.price,
+          baseRate,
           itemEntry.quantity || '1',
           Number(match.discount).toFixed(2),
           '',
           'percentage',
           itemEntry.roundOffOption,
-          itemEntry.roundOffStep
+          itemEntry.roundOffStep,
+          isRound
         );
         setItemEntry((prev) => ({
           ...prev,
+          price: comp.price,
           discountPercentage: comp.discountPercentage,
           discountAmount: comp.discountAmount,
           finalPrice: comp.finalPrice,
           value: comp.finalPrice,
           total: comp.finalPrice,
+          is_round_off: comp.is_round_off,
         }));
       }
     }
@@ -782,23 +794,28 @@ function Invoice() {
       customerTelephone: cust.telephone1 || cust.telephone || '-',
     }));
 
-    if (cust.discount && Number(cust.discount) > 0 && !itemEntry.discountPercentage && itemEntry.price) {
+    if (cust.discount && Number(cust.discount) > 0 && !itemEntry.discountPercentage && (itemEntry.rate || itemEntry.price)) {
+      const baseRate = itemEntry.rate || itemEntry.price || '0';
+      const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
       const comp = computeLinePricing(
-        itemEntry.price,
+        baseRate,
         itemEntry.quantity || '1',
         Number(cust.discount).toFixed(2),
         '',
         'percentage',
         itemEntry.roundOffOption,
-        itemEntry.roundOffStep
+        itemEntry.roundOffStep,
+        isRound
       );
       setItemEntry((prev) => ({
         ...prev,
+        price: comp.price,
         discountPercentage: comp.discountPercentage,
         discountAmount: comp.discountAmount,
         finalPrice: comp.finalPrice,
         value: comp.finalPrice,
         total: comp.finalPrice,
+        is_round_off: comp.is_round_off,
       }));
     }
     setLookupModal({ isOpen: false, type: null, title: '', search: '' });
@@ -816,23 +833,28 @@ function Invoice() {
       customerTelephone: cust.telephone1 || cust.telephone || '-',
     }));
 
-    if (cust.discount && Number(cust.discount) > 0 && itemEntry.price) {
+    if (cust.discount && Number(cust.discount) > 0 && (itemEntry.rate || itemEntry.price)) {
+      const baseRate = itemEntry.rate || itemEntry.price || '0';
+      const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
       const comp = computeLinePricing(
-        itemEntry.price,
+        baseRate,
         itemEntry.quantity || '1',
         Number(cust.discount).toFixed(2),
         '',
         'percentage',
         itemEntry.roundOffOption,
-        itemEntry.roundOffStep
+        itemEntry.roundOffStep,
+        isRound
       );
       setItemEntry((prev) => ({
         ...prev,
+        price: comp.price,
         discountPercentage: comp.discountPercentage,
         discountAmount: comp.discountAmount,
         finalPrice: comp.finalPrice,
         value: comp.finalPrice,
         total: comp.finalPrice,
+        is_round_off: comp.is_round_off,
       }));
     }
   };
@@ -975,53 +997,51 @@ function Invoice() {
         const isLabour = item.jobType === 'Labour' || item.type === 'Labour' || Boolean(item.isService);
         if (isLabour) return item;
 
-        const price = Number(item.sellingPrice !== undefined ? item.sellingPrice : item.price) || 0;
+        const baseRate = Number(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
         const qty = Number(item.quantity) || 1;
-        const gross = Math.round(price * qty * 100) / 100;
-        let discAmt = Math.round((gross * pct) / 100 * 100) / 100;
-        let netValue = Math.max(0, Math.round((gross - discAmt) * 100) / 100);
-
         const isRound = Boolean(item.is_round_off || item.roundOff || item.roundOffOption === 'Round Up' || item.roundOffOption === 'Up');
-        if (isRound) {
-          // Feature 3: Ceiling logic to next multiple of 10
-          netValue = Math.ceil(netValue / 10.0) * 10;
-          discAmt = Math.max(0, gross - netValue);
-        }
+        const comp = computeLinePricing(baseRate, qty, pct, 0, 'percentage', item.roundOffOption, item.roundOffStep, isRound);
 
         return {
           ...item,
-          is_round_off: isRound,
-          roundOff: isRound,
+          is_round_off: comp.is_round_off,
+          roundOff: comp.is_round_off,
+          sellingPrice: parseFloat(comp.price) || baseRate,
+          price: parseFloat(comp.price) || baseRate,
+          rate: baseRate.toFixed(2),
           discountPercentage: pct,
-          discountAmount: discAmt,
+          discountAmount: parseFloat(comp.discountAmount) || 0,
           discount: pct > 0 ? `${pct}%` : '0%',
-          value: netValue,
-          finalPrice: netValue,
-          total: netValue,
+          value: parseFloat(comp.finalPrice) || 0,
+          finalPrice: parseFloat(comp.finalPrice) || 0,
+          total: parseFloat(comp.finalPrice) || 0,
         };
       })
     );
 
     // Also update draft itemEntry if an eligible item is currently loaded
     if (itemEntry.code && invoiceHeader.jobType !== 'Labour') {
-      const price = parseFloat(itemEntry.price !== '' ? itemEntry.price : (itemEntry.rate || 0)) || 0;
+      const baseRate = parseFloat(itemEntry.rate !== '' && itemEntry.rate !== undefined ? itemEntry.rate : (itemEntry.price || 0)) || 0;
       const qty = parseFloat(itemEntry.quantity) || 1;
       const comp = computeLinePricing(
-        price,
+        baseRate,
         qty,
         pct,
         0,
         'percentage',
         itemEntry.roundOffOption,
-        itemEntry.roundOffStep
+        itemEntry.roundOffStep,
+        itemEntry.is_round_off
       );
       setItemEntry((prev) => ({
         ...prev,
+        price: comp.price,
         discountPercentage: String(pct),
         discountAmount: comp.discountAmount,
         finalPrice: comp.finalPrice,
         value: comp.finalPrice,
         total: comp.finalPrice,
+        is_round_off: comp.is_round_off,
       }));
     }
 
@@ -1033,17 +1053,21 @@ function Invoice() {
   // Button: Rem. Discount (Remove Discount)
   const handleRemoveDiscount = () => {
     setItemEntry((prev) => {
+      const baseRate = parseFloat(prev.rate !== '' && prev.rate !== undefined ? prev.rate : (prev.price || 0)) || 0;
       const comp = computeLinePricing(
-        prev.price,
+        baseRate,
         prev.quantity || '1',
         '0',
         '0',
         'percentage',
         prev.roundOffOption,
-        prev.roundOffStep
+        prev.roundOffStep,
+        prev.is_round_off
       );
       return {
         ...prev,
+        price: comp.price,
+        rate: baseRate.toFixed(2),
         discountPercentage: '0',
         discountAmount: '0',
         finalPrice: comp.finalPrice,
@@ -1055,11 +1079,14 @@ function Invoice() {
       prev.map((item) => {
         const isLabour = item.jobType === 'Labour' || item.type === 'Labour' || Boolean(item.isService);
         if (isLabour) return item;
-        const price = Number(item.sellingPrice !== undefined ? item.sellingPrice : item.price) || 0;
+        const baseRate = Number(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
         const qty = Number(item.quantity) || 1;
-        const gross = Math.round(price * qty * 100) / 100;
+        const gross = Math.round(baseRate * qty * 100) / 100;
         return {
           ...item,
+          sellingPrice: baseRate,
+          price: baseRate,
+          rate: baseRate.toFixed(2),
           discountPercentage: 0,
           discountAmount: 0,
           discount: '0%',
@@ -1921,14 +1948,14 @@ function Invoice() {
       totalStoredStock: storedStock,
       availableQty: storedStock, // actual database stock!
       quantity: validQty, // customer purchase quantity (editable)
-      price: sellingPrice,
+      price: comp.price,
       rate: sellingPrice ? Number(sellingPrice).toFixed(2) : '0.00',
       itemCost: costDisplay,
       lastGrn: grnNum,
       lastGrnDate: grnDate,
       lastGrnFormatted: lastGrnFormatted,
-      is_round_off: isRound,
-      roundOff: isRound,
+      is_round_off: comp.is_round_off,
+      roundOff: comp.is_round_off,
       roundOffOption: roundOpt,
       roundOffStep: roundStp,
       discountPercentage: comp.discountPercentage,
@@ -2231,85 +2258,118 @@ function Invoice() {
         }
       }
 
+      const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
+      const roundOpt = itemEntry.roundOffOption || (isRound ? 'Round Up' : 'No Round Off');
+      const roundStp = itemEntry.roundOffStep || 10;
+      const baseRate = itemEntry.rate || itemEntry.price || '0';
+
       const comp = computeLinePricing(
-        itemEntry.price || itemEntry.rate || '0',
+        baseRate,
         qtyVal,
         itemEntry.discountPercentage,
         itemEntry.discountAmount,
         'percentage',
-        itemEntry.roundOffOption,
-        itemEntry.roundOffStep
+        roundOpt,
+        roundStp,
+        isRound
       );
       updated.quantity = qtyVal;
+      updated.price = comp.price;
       updated.discountPercentage = comp.discountPercentage;
       updated.discountAmount = comp.discountAmount;
       updated.finalPrice = comp.finalPrice;
       updated.value = comp.finalPrice;
       updated.total = comp.finalPrice;
+      updated.is_round_off = comp.is_round_off;
     } else if (name === 'rate') {
+      const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
+      const roundOpt = itemEntry.roundOffOption || (isRound ? 'Round Up' : 'No Round Off');
+      const roundStp = itemEntry.roundOffStep || 10;
+
       const comp = computeLinePricing(
         value,
         itemEntry.quantity || '1',
         itemEntry.discountPercentage,
         itemEntry.discountAmount,
         'percentage',
-        itemEntry.roundOffOption,
-        itemEntry.roundOffStep
+        roundOpt,
+        roundStp,
+        isRound
       );
       updated.rate = value;
-      updated.price = value;
+      updated.price = comp.price;
       updated.discountPercentage = comp.discountPercentage;
       updated.discountAmount = comp.discountAmount;
       updated.finalPrice = comp.finalPrice;
       updated.value = comp.finalPrice;
       updated.total = comp.finalPrice;
+      updated.is_round_off = comp.is_round_off;
     } else if (name === 'price') {
-      const comp = computeLinePricing(
-        value,
-        itemEntry.quantity || '1',
-        itemEntry.discountPercentage,
-        itemEntry.discountAmount,
-        'percentage',
-        itemEntry.roundOffOption,
-        itemEntry.roundOffStep
-      );
+      const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
+      const newSellingPrice = parseFloat(value) || 0;
+      const currentRate = parseFloat(itemEntry.rate) || newSellingPrice;
+      const currentQty = Math.max(0, parseFloat(itemEntry.quantity) || 1);
+      const lineVal = Math.round(newSellingPrice * currentQty * 100) / 100;
+      const gross = Math.round(currentRate * currentQty * 100) / 100;
+      const discAmt = Math.max(0, gross - lineVal);
+      const discPct = gross > 0 ? (discAmt / gross) * 100 : 0;
+
       updated.price = value;
-      updated.rate = value;
-      updated.discountPercentage = comp.discountPercentage;
-      updated.discountAmount = comp.discountAmount;
-      updated.finalPrice = comp.finalPrice;
-      updated.value = comp.finalPrice;
-      updated.total = comp.finalPrice;
+      if (!itemEntry.rate || parseFloat(itemEntry.rate) === 0) {
+        updated.rate = value;
+      }
+      updated.discountPercentage = discPct > 0 ? discPct.toFixed(2) : '';
+      updated.discountAmount = discAmt > 0 ? discAmt.toFixed(2) : '';
+      updated.finalPrice = lineVal.toFixed(2);
+      updated.value = lineVal.toFixed(2);
+      updated.total = lineVal.toFixed(2);
+      updated.is_round_off = isRound;
     } else if (name === 'discountPercentage') {
+      const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
+      const roundOpt = itemEntry.roundOffOption || (isRound ? 'Round Up' : 'No Round Off');
+      const roundStp = itemEntry.roundOffStep || 10;
+      const baseRate = itemEntry.rate || itemEntry.price || '0';
+
       const comp = computeLinePricing(
-        itemEntry.price || itemEntry.rate || '0',
+        baseRate,
         itemEntry.quantity || '1',
         value,
-        itemEntry.discountAmount,
+        '',
         'percentage',
-        itemEntry.roundOffOption,
-        itemEntry.roundOffStep
+        roundOpt,
+        roundStp,
+        isRound
       );
-      updated.discountPercentage = comp.discountPercentage;
+      updated.discountPercentage = value;
       updated.discountAmount = comp.discountAmount;
+      updated.price = comp.price;
       updated.finalPrice = comp.finalPrice;
       updated.value = comp.finalPrice;
       updated.total = comp.finalPrice;
+      updated.is_round_off = comp.is_round_off;
     } else if (name === 'discountAmount') {
+      const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
+      const roundOpt = itemEntry.roundOffOption || (isRound ? 'Round Up' : 'No Round Off');
+      const roundStp = itemEntry.roundOffStep || 10;
+      const baseRate = itemEntry.rate || itemEntry.price || '0';
+
       const comp = computeLinePricing(
-        itemEntry.price || itemEntry.rate || '0',
+        baseRate,
         itemEntry.quantity || '1',
         itemEntry.discountPercentage,
         value,
         'amount',
-        itemEntry.roundOffOption,
-        itemEntry.roundOffStep
+        roundOpt,
+        roundStp,
+        isRound
       );
       updated.discountPercentage = comp.discountPercentage;
-      updated.discountAmount = comp.discountAmount;
+      updated.discountAmount = value;
+      updated.price = comp.price;
       updated.finalPrice = comp.finalPrice;
       updated.value = comp.finalPrice;
       updated.total = comp.finalPrice;
+      updated.is_round_off = comp.is_round_off;
     }
 
     setItemEntry(updated);
@@ -2536,11 +2596,12 @@ function Invoice() {
       }
     }
 
+    const baseRate = parseFloat(itemEntry.rate !== '' && itemEntry.rate !== undefined ? itemEntry.rate : (itemEntry.price || 0)) || 0;
     const discPct = parseFloat(itemEntry.discountPercentage) || 0;
     const discAmt = parseFloat(itemEntry.discountAmount) || 0;
     const isRound = Boolean(itemEntry.is_round_off || itemEntry.roundOff || itemEntry.roundOffOption === 'Round Up' || itemEntry.roundOffOption === 'Up');
     const comp = computeLinePricing(
-      price,
+      baseRate,
       saleQty,
       discPct,
       discAmt,
@@ -2549,7 +2610,8 @@ function Invoice() {
       itemEntry.roundOffStep,
       isRound
     );
-    const finalPrice = parseFloat(comp.finalPrice) || Math.max(0, (price * saleQty) - discAmt);
+    const finalPrice = parseFloat(comp.finalPrice) || Math.max(0, (baseRate * saleQty) - discAmt);
+    const unitPrice = parseFloat(comp.price) || (saleQty > 0 ? finalPrice / saleQty : baseRate);
 
     const newLineItem = {
       code: isLabour
@@ -2564,14 +2626,14 @@ function Invoice() {
       isService: isLabour,
       location: isLabour ? '-' : (itemEntry.location || 'Main Store'),
       rackBin: itemEntry.rackBin || '',
-      is_round_off: isRound,
-      roundOff: isRound,
-      roundOffOption: itemEntry.roundOffOption || (isRound ? 'Round Up' : 'No Round Off'),
+      is_round_off: comp.is_round_off,
+      roundOff: comp.is_round_off,
+      roundOffOption: itemEntry.roundOffOption || (comp.is_round_off ? 'Round Up' : 'No Round Off'),
       availableQty: isLabour ? '-' : avail,
       quantity: saleQty,
-      sellingPrice: price,
-      price: price,
-      rate: itemEntry.rate || String(price),
+      sellingPrice: unitPrice,
+      price: unitPrice,
+      rate: baseRate.toFixed(2),
       discountPercentage: discPct,
       discountAmount: parseFloat(comp.discountAmount) || 0,
       discount: discPct > 0 ? `${discPct}%` : (discAmt > 0 ? discAmt.toFixed(2) : '0%'),
@@ -2611,27 +2673,32 @@ function Invoice() {
           return;
         }
 
+        const baseRate = parseFloat(existingLine.rate !== '' && existingLine.rate !== undefined ? existingLine.rate : (existingLine.sellingPrice || existingLine.price || 0)) || 0;
         const combinedComp = computeLinePricing(
-          price,
+          baseRate,
           combinedQty,
           discPct,
           discAmt,
           'percentage',
           itemEntry.roundOffOption,
-          itemEntry.roundOffStep
+          itemEntry.roundOffStep,
+          isRound
         );
+        const combinedFinalPrice = parseFloat(combinedComp.finalPrice) || (baseRate * combinedQty);
+        const combinedUnitPrice = parseFloat(combinedComp.price) || (combinedFinalPrice / combinedQty);
 
         const updated = [...lineItems];
         updated[existingIdx] = {
           ...existingLine,
           quantity: combinedQty,
-          sellingPrice: price,
-          price: price,
+          sellingPrice: combinedUnitPrice,
+          price: combinedUnitPrice,
+          rate: baseRate.toFixed(2),
           discountPercentage: discPct,
           discountAmount: parseFloat(combinedComp.discountAmount) || 0,
-          discount: discPct > 0 ? `${discPct}%` : '0%',
-          value: parseFloat(combinedComp.finalPrice) || 0,
-          finalPrice: parseFloat(combinedComp.finalPrice) || 0,
+          discount: discPct > 0 ? `${discPct}%` : (discAmt > 0 ? discAmt.toFixed(2) : '0%'),
+          value: combinedFinalPrice,
+          finalPrice: combinedFinalPrice,
         };
         setLineItems(updated);
         showNotification(`Updated item ${newLineItem.code} quantity to ${combinedQty} in invoice`, 'success');
@@ -3520,7 +3587,7 @@ function Invoice() {
     const sortedPrintLineItems = [...lineItems].sort(compareBillPrintItems);
 
     const grossTotal = lineItems.reduce((acc, item) => {
-      const p = parseFloat(item.price !== undefined && item.price !== '' ? item.price : (item.sellingPrice || item.rate || 0)) || 0;
+      const p = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
       const q = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
       return acc + (p * q);
     }, 0);
@@ -3577,8 +3644,10 @@ function Invoice() {
           ) : (
             sortedPrintLineItems.map((item, idx) => {
               const itemQty = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
-              const itemRate = parseFloat(item.price !== undefined && item.price !== '' ? item.price : (item.sellingPrice || item.rate || 0)) || 0;
+              const itemRate = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
               const itemTotal = parseFloat(item.value !== undefined && item.value !== '' ? item.value : (item.finalPrice !== undefined ? item.finalPrice : itemRate * itemQty)) || 0;
+              const grossLine = itemRate * itemQty;
+              const lineDisc = Math.max(0, parseFloat((grossLine - itemTotal).toFixed(2)));
               const loc = String(item.rackBin || item.bin || item.location || '').trim();
               const hasLoc = loc && loc !== '-' && loc.toLowerCase() !== 'main store';
               const code = String(item.code || item.itemCode || '').trim();
@@ -3597,10 +3666,15 @@ function Invoice() {
                   <div style={{ fontSize: '11px', fontWeight: 'bold', wordBreak: 'break-word', lineHeight: '1.2' }}>
                     {row1Text}
                   </div>
-                  {/* Row 2: [Qty] x [Rate] (indented/centered) and [LineAmount] (right-aligned) */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', marginTop: '1px' }}>
+                  {/* Row 2: [Qty] x [Rate] (Dis: ...) (indented/centered) and [LineAmount] (right-aligned) */}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', marginTop: '1px' }}>
                     <span style={{ paddingLeft: '18px' }}>
                       {itemQty.toFixed(2)} &nbsp;&nbsp;x&nbsp;&nbsp; {itemRate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      {lineDisc > 0 && (
+                        <span style={{ marginLeft: '6px', fontSize: '10px', color: '#222' }}>
+                          (Dis: {lineDisc.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                        </span>
+                      )}
                     </span>
                     <span style={{ fontWeight: 'bold' }}>
                       {itemTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -3679,7 +3753,7 @@ function Invoice() {
     const sortedPrintLineItems = [...lineItems].sort(compareBillPrintItems);
 
     const grossTotal = lineItems.reduce((acc, item) => {
-      const p = parseFloat(item.price !== undefined && item.price !== '' ? item.price : (item.sellingPrice || item.rate || 0)) || 0;
+      const p = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
       const q = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
       return acc + (p * q);
     }, 0);
@@ -3768,7 +3842,7 @@ function Invoice() {
             ) : (
               sortedPrintLineItems.map((item, idx) => {
                 const itemQty = parseFloat(item.quantity !== undefined ? item.quantity : (item.qty || 1)) || 1;
-                const itemRate = parseFloat(item.price !== undefined && item.price !== '' ? item.price : (item.sellingPrice || item.rate || 0)) || 0;
+                const itemRate = parseFloat(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0)) || 0;
                 const itemTotal = parseFloat(item.value !== undefined && item.value !== '' ? item.value : (item.finalPrice !== undefined ? item.finalPrice : itemRate * itemQty)) || 0;
                 const grossLine = itemRate * itemQty;
                 const lineDisc = Math.max(0, grossLine - itemTotal);
@@ -5331,7 +5405,8 @@ function Invoice() {
                     ))
                   ) : (
                     lineItems.map((item, index) => {
-                      const itemPrice = Number(item.sellingPrice || item.price || 0);
+                      const itemRate = Number(item.rate !== undefined && item.rate !== '' ? item.rate : (item.sellingPrice || item.price || 0));
+                      const itemPrice = Number(item.sellingPrice || item.price || itemRate);
                       const itemQty = Number(item.quantity || 0);
                       const itemVal = Number(item.finalPrice !== undefined ? item.finalPrice : (item.value || 0));
                       const itemLoc = item.isService || item.jobType === 'Labour'
@@ -5358,7 +5433,21 @@ function Invoice() {
                             {itemQty}
                           </td>
                           <td style={{ textAlign: 'center' }}>
-                            {item.discountPercentage ? `${item.discountPercentage}%` : (item.discountAmount > 0 ? Number(item.discountAmount).toFixed(2) : '0%')}
+                            {(() => {
+                              const gross = itemRate * itemQty;
+                              const disc = Math.max(0, parseFloat((gross - itemVal).toFixed(2)));
+                              if (disc > 0) {
+                                return (
+                                  <span>
+                                    {item.discountPercentage ? `${item.discountPercentage}% ` : ''}
+                                    <span style={{ fontSize: '11px', color: '#b91c1c', fontWeight: 'bold' }}>
+                                      (-{disc.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                                    </span>
+                                  </span>
+                                );
+                              }
+                              return item.discountPercentage ? `${item.discountPercentage}%` : (item.discountAmount > 0 ? Number(item.discountAmount).toFixed(2) : '0%');
+                            })()}
                           </td>
                           <td style={{ textAlign: 'right', fontWeight: 'bold', color: selectedLineIndex === index ? '#ffffff' : '#000080' }}>
                             {itemVal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}

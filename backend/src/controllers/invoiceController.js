@@ -465,24 +465,34 @@ export const createInvoice = async (req, res, next) => {
         }
       }
 
-      const rate = parseFloat(item.rate || price) || price;
+      const rate = parseFloat(item.rate || item.sellingPrice || price) || price;
       let discPct = isLabour ? 0 : Math.min(100, Math.max(0, parseFloat(item.discountPercentage) || 0));
       let discAmt = isLabour ? 0 : Math.max(0, parseFloat(item.discountAmount) || 0);
 
-      if (discPct > 0 && (!discAmt || discAmt === 0)) {
-        discAmt = (price * discPct) / 100 * safeQty;
-      } else if (discAmt > 0 && (!discPct || discPct === 0) && price > 0) {
-        discPct = (discAmt / (price * safeQty)) * 100;
+      const hasDiscount = Boolean(discPct > 0 || discAmt > 0);
+      const shouldCeil = Boolean(isItemRoundOff || hasDiscount);
+
+      let rawUnitDiscount = 0;
+      if (discPct > 0) {
+        rawUnitDiscount = (rate * discPct) / 100;
+        discAmt = rawUnitDiscount * safeQty;
+      } else if (discAmt > 0 && rate > 0) {
+        rawUnitDiscount = discAmt / safeQty;
+        discPct = (rawUnitDiscount / rate) * 100;
       }
 
-      const gross = price * safeQty;
-      let lineVal = Math.max(0, gross - discAmt);
-      if (isItemRoundOff) {
-        // Feature 3: Ceiling round-off formula: Math.ceil(NetAmount / 10.0) * 10
-        lineVal = Math.ceil(lineVal / 10.0) * 10;
-        discAmt = Math.max(0, gross - lineVal);
-        discPct = gross > 0 ? (discAmt / gross) * 100 : 0;
+      let rawDiscountedUnit = Math.max(0, rate - rawUnitDiscount);
+      let unitSellingPrice = rawDiscountedUnit;
+      if (shouldCeil) {
+        // Feature 3 & Legacy POS Rule: Round UP (ceiling) to next highest multiple of 10
+        unitSellingPrice = Math.ceil(rawDiscountedUnit / 10.0) * 10;
       }
+
+      const gross = Math.round(rate * safeQty * 100) / 100;
+      const lineVal = Math.round(unitSellingPrice * safeQty * 100) / 100;
+      discAmt = Math.max(0, gross - lineVal);
+      discPct = gross > 0 ? (discAmt / gross) * 100 : 0;
+
       calculatedSubTotal += lineVal;
       calculatedGrossSubTotal += gross;
       calculatedTotalDiscount += discAmt;
@@ -496,15 +506,16 @@ export const createInvoice = async (req, res, next) => {
         type: isManual ? 'Manual' : (isLabour ? 'Labour' : (item.type || 'Material')),
         isService: isLabour,
         location: isManual ? '-' : (isLabour ? '-' : (item.location || 'Main Store')),
-        is_round_off: isItemRoundOff,
-        roundOff: isItemRoundOff,
+        is_round_off: shouldCeil,
+        roundOff: shouldCeil,
         quantity: safeQty,
         qty: safeQty,
         masterPack: String(item.masterPack || '1'),
         rateType: item.rateType || 'Retail',
         rate,
-        price,
-        unitPrice: price,
+        price: unitSellingPrice,
+        unitPrice: unitSellingPrice,
+        sellingPrice: unitSellingPrice,
         itemCost: 0,
         mpCost: 0,
         discountPercentage: Math.round(discPct * 100) / 100,
@@ -807,21 +818,6 @@ export const updateInvoice = async (req, res, next) => {
       let price = parseFloat(item.price !== undefined ? item.price : (item.unitPrice !== undefined ? item.unitPrice : (item.sellingPrice !== undefined ? item.sellingPrice : item.rate))) || 0;
 
       // If price not explicitly supplied, lookup item's configured customer selling price (Material items only, not manual)
-      if (!isManual && !isLabour && price <= 0 && code) {
-        const dbItem = await Item.findOne({
-          $or: [{ code }, { barcode: code }, { barCode: code }],
-        }).lean();
-        if (dbItem) {
-          price = dbItem.finalSellingPrice !== undefined && Number(dbItem.finalSellingPrice) > 0
-            ? Number(dbItem.finalSellingPrice)
-            : (Number(dbItem.sellingPrice) || 0);
-        }
-      }
-
-      const rate = parseFloat(item.rate || price) || price;
-      let discPct = isLabour ? 0 : Math.min(100, Math.max(0, parseFloat(item.discountPercentage) || 0));
-      let discAmt = isLabour ? 0 : Math.max(0, parseFloat(item.discountAmount) || 0);
-
       let isItemRoundOff = Boolean(
         item.is_round_off ||
         item.roundOff === true ||
@@ -830,19 +826,50 @@ export const updateInvoice = async (req, res, next) => {
         item.roundOffOption === 'Up'
       );
 
-      if (discPct > 0 && (!discAmt || discAmt === 0)) {
-        discAmt = (price * discPct) / 100 * qty;
-      } else if (discAmt > 0 && (!discPct || discPct === 0) && price > 0) {
-        discPct = (discAmt / (price * qty)) * 100;
+      if (!isManual && !isLabour && code) {
+        const dbItem = await Item.findOne({
+          $or: [{ code }, { barcode: code }, { barCode: code }],
+        }).lean();
+        if (dbItem) {
+          if (price <= 0) {
+            price = dbItem.finalSellingPrice !== undefined && Number(dbItem.finalSellingPrice) > 0
+              ? Number(dbItem.finalSellingPrice)
+              : (Number(dbItem.sellingPrice) || 0);
+          }
+          if (!isItemRoundOff && (dbItem.is_round_off || dbItem.roundOffOption === 'Round Up' || dbItem.roundOffOption === 'Up' || dbItem.roundOff === true || dbItem.roundOff === 1)) {
+            isItemRoundOff = true;
+          }
+        }
       }
 
-      const gross = price * qty;
-      let lineVal = Math.max(0, gross - discAmt);
-      if (isItemRoundOff) {
-        lineVal = Math.ceil(lineVal / 10.0) * 10;
-        discAmt = Math.max(0, gross - lineVal);
-        discPct = gross > 0 ? (discAmt / gross) * 100 : 0;
+      const rate = parseFloat(item.rate || item.sellingPrice || price) || price;
+      let discPct = isLabour ? 0 : Math.min(100, Math.max(0, parseFloat(item.discountPercentage) || 0));
+      let discAmt = isLabour ? 0 : Math.max(0, parseFloat(item.discountAmount) || 0);
+
+      const hasDiscount = Boolean(discPct > 0 || discAmt > 0);
+      const shouldCeil = Boolean(isItemRoundOff || hasDiscount);
+
+      let rawUnitDiscount = 0;
+      if (discPct > 0) {
+        rawUnitDiscount = (rate * discPct) / 100;
+        discAmt = rawUnitDiscount * qty;
+      } else if (discAmt > 0 && rate > 0) {
+        rawUnitDiscount = discAmt / qty;
+        discPct = (rawUnitDiscount / rate) * 100;
       }
+
+      let rawDiscountedUnit = Math.max(0, rate - rawUnitDiscount);
+      let unitSellingPrice = rawDiscountedUnit;
+      if (shouldCeil) {
+        // Feature 3 & Legacy POS Rule: Round UP (ceiling) to next highest multiple of 10
+        unitSellingPrice = Math.ceil(rawDiscountedUnit / 10.0) * 10;
+      }
+
+      const gross = Math.round(rate * qty * 100) / 100;
+      const lineVal = Math.round(unitSellingPrice * qty * 100) / 100;
+      discAmt = Math.max(0, gross - lineVal);
+      discPct = gross > 0 ? (discAmt / gross) * 100 : 0;
+
       calculatedSubTotal += lineVal;
       calculatedGrossSubTotal += gross;
       calculatedTotalDiscount += discAmt;
@@ -856,15 +883,16 @@ export const updateInvoice = async (req, res, next) => {
         type: isManual ? 'Manual' : (isLabour ? 'Labour' : (item.type || 'Material')),
         isService: isLabour,
         location: isManual ? '-' : (isLabour ? '-' : (item.location || 'Main Store')),
-        is_round_off: isItemRoundOff,
-        roundOff: isItemRoundOff,
+        is_round_off: shouldCeil,
+        roundOff: shouldCeil,
         quantity: qty,
         qty: qty,
         masterPack: String(item.masterPack || '1'),
         rateType: item.rateType || 'Retail',
         rate,
-        price,
-        unitPrice: price,
+        price: unitSellingPrice,
+        unitPrice: unitSellingPrice,
+        sellingPrice: unitSellingPrice,
         itemCost: isLabour ? 0 : (parseFloat(item.itemCost) || 0),
         mpCost: isLabour ? 0 : (parseFloat(item.mpCost) || 0),
         discountPercentage: Math.round(discPct * 100) / 100,

@@ -469,7 +469,9 @@ function GoodReceiveNote() {
             sellPrice:
               prev.sellPrice !== ''
                 ? prev.sellPrice
-                : backendItem?.finalSellingPrice || backendItem?.sellingPrice || '',
+                : backendItem?.sellingPrice !== undefined && backendItem?.sellingPrice !== null && backendItem?.sellingPrice !== ''
+                  ? backendItem.sellingPrice
+                  : (backendItem?.finalSellingPrice || ''),
             description: prev.description || backendItem?.description || '',
             value: computeItemValue(unitPrice, qtyVal, discVal),
           };
@@ -483,7 +485,10 @@ function GoodReceiveNote() {
   // Populate item details when matching an item
   const populateItemDetails = (item, currentQty = 1, currentDiscount = '0') => {
     const unitPrice = item.lastGrnPrice || item.averageCost || 0;
-    const sellPrice = item.finalSellingPrice || item.sellingPrice || 0;
+    // Company Price (W/OT Discount Price) from Item Master
+    const sellPrice = item.sellingPrice !== undefined && item.sellingPrice !== null && item.sellingPrice !== ''
+      ? item.sellingPrice
+      : (item.finalSellingPrice || 0);
     const stock = item.quantity !== undefined ? item.quantity : (item.stockInHand !== undefined ? item.stockInHand : 0);
     const loc = item.location || 'Main Store';
     const lastGrnInfo = item.lastGrn || item.lastGrnDate || '-';
@@ -2485,7 +2490,7 @@ function GoodReceiveNote() {
                             <td style={{ fontWeight: 'bold', color: '#000080' }}>{i.code}</td>
                             <td>{i.description}</td>
                             <td style={{ textAlign: 'right' }}>{Number(i.lastGrnPrice || i.averageCost || 0).toFixed(2)}</td>
-                            <td style={{ textAlign: 'right' }}>{Number(i.finalSellingPrice || i.sellingPrice || 0).toFixed(2)}</td>
+                            <td style={{ textAlign: 'right' }}>{Number(i.sellingPrice !== undefined && i.sellingPrice !== null && i.sellingPrice !== '' ? i.sellingPrice : (i.finalSellingPrice || 0)).toFixed(2)}</td>
                             <td style={{ textAlign: 'center' }}>{i.quantity !== undefined ? i.quantity : (i.stockInHand || 0)}</td>
                           </tr>
                         ))
