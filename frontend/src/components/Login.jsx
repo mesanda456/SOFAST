@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import './Login.css';
 import usersIcon from '../assets/users-icon.png';
 import windowIcon from '../assets/window-icon.png';
@@ -9,22 +9,29 @@ import { useAuth } from '../context/AuthContext';
  * Connects to role-based authentication service
  */
 function Login({ onLoginSuccess }) {
-  const [userName, setUserName] = useState('admin');
-  const [password, setPassword] = useState('admin123');
+  const [userName, setUserName] = useState('');
+  const [password, setPassword] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const passwordInputRef = useRef(null);
   const { login } = useAuth();
 
   const handleSubmit = async (e) => {
     if (e) e.preventDefault();
     setErrorMessage('');
+
+    if (!userName.trim() || !password) {
+      setErrorMessage('Please enter both User Name and Password.');
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
       const result = await login(userName, password);
       if (result.success) {
         if (onLoginSuccess) {
-          onLoginSuccess();
+          onLoginSuccess(result.user);
         }
       } else {
         setErrorMessage(result.message || 'Invalid username or password');
@@ -40,16 +47,24 @@ function Login({ onLoginSuccess }) {
     setUserName(user);
     setPassword(pass);
     setErrorMessage('');
-    // Auto-login
     setIsSubmitting(true);
     login(user, pass).then((result) => {
       setIsSubmitting(false);
       if (result.success && onLoginSuccess) {
-        onLoginSuccess();
+        onLoginSuccess(result.user);
       } else {
         setErrorMessage(result.message || 'Login failed');
       }
     });
+  };
+
+  const handleUserNameKeyDown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (passwordInputRef.current) {
+        passwordInputRef.current.focus();
+      }
+    }
   };
 
   return (
@@ -59,13 +74,19 @@ function Login({ onLoginSuccess }) {
         <div className="login-titlebar">
           <div className="titlebar-left">
             <img src={windowIcon} alt="" className="window-icon" />
-            <span className="window-title">Log In</span>
+            <span className="window-title">SOFAST POS — User Login</span>
           </div>
           <button
             type="button"
             className="titlebar-close-btn"
             aria-label="Close"
             tabIndex={-1}
+            onClick={() => {
+              setUserName('');
+              setPassword('');
+              setErrorMessage('');
+            }}
+            title="Clear fields"
           >
             &#x2715;
           </button>
@@ -95,6 +116,8 @@ function Login({ onLoginSuccess }) {
                   className="login-input"
                   value={userName}
                   onChange={(e) => setUserName(e.target.value)}
+                  onKeyDown={handleUserNameKeyDown}
+                  placeholder="admin / cashier"
                   autoFocus
                   required
                 />
@@ -105,18 +128,20 @@ function Login({ onLoginSuccess }) {
                   Password
                 </label>
                 <input
+                  ref={passwordInputRef}
                   id="password"
                   type="password"
                   className="login-input"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password"
                   required
                 />
               </div>
 
               {errorMessage && (
-                <div style={{ color: '#b91c1c', fontSize: '11px', marginTop: '2px' }}>
-                  {errorMessage}
+                <div style={{ color: '#b91c1c', fontSize: '11px', marginTop: '2px', fontWeight: 600 }}>
+                  ⚠️ {errorMessage}
                 </div>
               )}
 
@@ -126,7 +151,7 @@ function Login({ onLoginSuccess }) {
                   className="login-submit-btn"
                   disabled={isSubmitting}
                 >
-                  {isSubmitting ? '...' : 'Log In'}
+                  {isSubmitting ? 'Authenticating...' : 'Log In'}
                 </button>
               </div>
             </form>
@@ -154,7 +179,7 @@ function Login({ onLoginSuccess }) {
               onClick={() => handleQuickLogin('admin', 'admin123')}
               style={{
                 flex: 1,
-                padding: '4px',
+                padding: '5px 4px',
                 fontSize: '10.5px',
                 background: '#eff6ff',
                 border: '1px solid #bfdbfe',
@@ -172,7 +197,7 @@ function Login({ onLoginSuccess }) {
               onClick={() => handleQuickLogin('cashier', 'cashier123')}
               style={{
                 flex: 1,
-                padding: '4px',
+                padding: '5px 4px',
                 fontSize: '10.5px',
                 background: '#f0fdf4',
                 border: '1px solid #bbf7d0',

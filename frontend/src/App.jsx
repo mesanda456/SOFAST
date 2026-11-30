@@ -25,14 +25,34 @@ import { useAuth } from './context/AuthContext';
 import { ConfirmProvider } from './context/ConfirmContext';
 
 /**
+ * ProtectedRoute
+ * Strict authentication guard: requires an active authenticated session.
+ * Unauthenticated users are redirected immediately to /login.
+ */
+function ProtectedRoute({ children }) {
+  const { isAuthenticated, currentUser } = useAuth();
+
+  if (!isAuthenticated || !currentUser) {
+    return <Navigate to="/login" replace />;
+  }
+
+  return children;
+}
+
+/**
  * ProtectedModuleRoute
  * Enforces Role-Based Access Control (RBAC) at the route level:
+ * - Unauthenticated users are redirected immediately to /login
  * - adminOnly routes (Printer Setup, New User) strictly require Administrator role
  * - Operational routes require explicit module permission
  * - Unauthorized attempts automatically redirect to authorized billing terminal (/invoice)
  */
 function ProtectedModuleRoute({ permission, adminOnly = false, children }) {
-  const { currentUser, isAdmin, hasPermission } = useAuth();
+  const { isAuthenticated, currentUser, isAdmin, hasPermission } = useAuth();
+
+  if (!isAuthenticated || !currentUser) {
+    return <Navigate to="/login" replace />;
+  }
 
   if (adminOnly && !isAdmin) {
     return <Navigate to="/invoice" replace />;
@@ -44,7 +64,6 @@ function ProtectedModuleRoute({ permission, adminOnly = false, children }) {
 
   return children;
 }
-
 
 /**
  * SOFAST POS Main Application Component
@@ -58,7 +77,7 @@ function App() {
   const [showSplash, setShowSplash] = useState(() => {
     return window.location.pathname === '/' && !sessionStorage.getItem('splash_shown');
   });
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const { isAuthenticated, currentUser } = useAuth();
   const navigate = useNavigate();
 
   const handleSplashFinish = () => {
@@ -66,9 +85,14 @@ function App() {
     setShowSplash(false);
   };
 
-  const handleLoginSuccess = () => {
-    setIsAuthenticated(true);
-    navigate('/management');
+  const getDefaultAuthorizedRoute = (user) => {
+    const role = user?.role || currentUser?.role;
+    return role === 'admin' ? '/management' : '/invoice';
+  };
+
+  const handleLoginSuccess = (loggedInUser) => {
+    const target = (loggedInUser?.role || currentUser?.role) === 'admin' ? '/management' : '/invoice';
+    navigate(target, { replace: true });
   };
 
   if (showSplash) {
@@ -78,26 +102,43 @@ function App() {
   return (
     <ConfirmProvider>
       <Routes>
+        {/* Explicit Login Route */}
         <Route
-          path="/"
+          path="/login"
           element={
-            isAuthenticated ? (
-              <Navigate to="/management" replace />
+            isAuthenticated && currentUser ? (
+              <Navigate to={getDefaultAuthorizedRoute(currentUser)} replace />
             ) : (
               <Login onLoginSuccess={handleLoginSuccess} />
             )
           }
         />
-        <Route path="/management" element={<ManagementSystem />} />
+
+        {/* Root Route */}
+        <Route
+          path="/"
+          element={
+            isAuthenticated && currentUser ? (
+              <Navigate to={getDefaultAuthorizedRoute(currentUser)} replace />
+            ) : (
+              <Login onLoginSuccess={handleLoginSuccess} />
+            )
+          }
+        />
+
+        {/* Management & Master Files */}
+        <Route path="/management" element={<ProtectedRoute><ManagementSystem /></ProtectedRoute>} />
         <Route path="/item-master" element={<ProtectedModuleRoute permission="item-master"><ItemMaster /></ProtectedModuleRoute>} />
         <Route path="/supplier-master" element={<ProtectedModuleRoute permission="supplier-master"><SupplierMaster /></ProtectedModuleRoute>} />
-        <Route path="/customer-master" element={<CustomerMaster />} />
-        <Route path="/customer-details" element={<CustomerMaster />} />
-        <Route path="/master-files/customer-details" element={<CustomerMaster />} />
-        <Route path="/master-files/customer-master" element={<CustomerMaster />} />
+        <Route path="/customer-master" element={<ProtectedModuleRoute permission="customer-details"><CustomerMaster /></ProtectedModuleRoute>} />
+        <Route path="/customer-details" element={<ProtectedModuleRoute permission="customer-details"><CustomerMaster /></ProtectedModuleRoute>} />
+        <Route path="/master-files/customer-details" element={<ProtectedModuleRoute permission="customer-details"><CustomerMaster /></ProtectedModuleRoute>} />
+        <Route path="/master-files/customer-master" element={<ProtectedModuleRoute permission="customer-details"><CustomerMaster /></ProtectedModuleRoute>} />
         <Route path="/alternative-product" element={<ProtectedModuleRoute permission="alternative-product"><AlternativeProduct /></ProtectedModuleRoute>} />
         <Route path="/master-files/alternative-product" element={<ProtectedModuleRoute permission="alternative-product"><AlternativeProduct /></ProtectedModuleRoute>} />
         <Route path="/master-file/alternative-product" element={<ProtectedModuleRoute permission="alternative-product"><AlternativeProduct /></ProtectedModuleRoute>} />
+
+        {/* Stock Control */}
         <Route path="/grn" element={<ProtectedModuleRoute permission="grn"><GoodReceiveNote /></ProtectedModuleRoute>} />
         <Route path="/stock-control/grn" element={<ProtectedModuleRoute permission="grn"><GoodReceiveNote /></ProtectedModuleRoute>} />
         <Route path="/good-return-note" element={<ProtectedModuleRoute permission="good-return-note"><GoodReturnNote /></ProtectedModuleRoute>} />
@@ -116,32 +157,38 @@ function App() {
         <Route path="/stock-control/supplier-damage-claim" element={<Navigate to="/damage" replace />} />
         <Route path="/damage-stock" element={<Navigate to="/damage" replace />} />
         <Route path="/stock-control/damage-stock" element={<Navigate to="/damage" replace />} />
-        <Route path="/customer-damage-return" element={<CustomerDamageReturn />} />
-        <Route path="/customer-return-exchange" element={<CustomerDamageReturn />} />
-        <Route path="/invoice-return" element={<CustomerDamageReturn />} />
-        <Route path="/sales-service/invoice-return" element={<CustomerDamageReturn />} />
-        <Route path="/sales-service/customer-return-exchange" element={<CustomerDamageReturn />} />
-        <Route path="/sales-service/customer-damage-return" element={<CustomerDamageReturn />} />
-        <Route path="/sales-service/damage-return" element={<CustomerDamageReturn />} />
-        <Route path="/master-file" element={<ManagementSystem />} />
-        <Route path="/master-files" element={<ManagementSystem />} />
-        <Route path="/masterfiles" element={<ManagementSystem />} />
+
+        {/* Returns & Exchanges */}
+        <Route path="/customer-damage-return" element={<ProtectedRoute><CustomerDamageReturn /></ProtectedRoute>} />
+        <Route path="/customer-return-exchange" element={<ProtectedRoute><CustomerDamageReturn /></ProtectedRoute>} />
+        <Route path="/invoice-return" element={<ProtectedRoute><CustomerDamageReturn /></ProtectedRoute>} />
+        <Route path="/sales-service/invoice-return" element={<ProtectedRoute><CustomerDamageReturn /></ProtectedRoute>} />
+        <Route path="/sales-service/customer-return-exchange" element={<ProtectedRoute><CustomerDamageReturn /></ProtectedRoute>} />
+        <Route path="/sales-service/customer-damage-return" element={<ProtectedRoute><CustomerDamageReturn /></ProtectedRoute>} />
+        <Route path="/sales-service/damage-return" element={<ProtectedRoute><CustomerDamageReturn /></ProtectedRoute>} />
+
+        {/* Hub aliases */}
+        <Route path="/master-file" element={<ProtectedRoute><ManagementSystem /></ProtectedRoute>} />
+        <Route path="/master-files" element={<ProtectedRoute><ManagementSystem /></ProtectedRoute>} />
+        <Route path="/masterfiles" element={<ProtectedRoute><ManagementSystem /></ProtectedRoute>} />
         <Route path="/category-master" element={<Navigate to="/management" replace />} />
         <Route path="/sub-category-master" element={<Navigate to="/management" replace />} />
-        <Route path="/accounting" element={<ManagementSystem defaultModule="Accounting" />} />
+        <Route path="/accounting" element={<ProtectedModuleRoute permission="accounting"><ManagementSystem defaultModule="Accounting" /></ProtectedModuleRoute>} />
         <Route path="/stock-control" element={<Navigate to="/grn" replace />} />
         <Route path="/sales-service" element={<Navigate to="/invoice" replace />} />
-        <Route path="/selection" element={<SelectionScreen />} />
-        <Route path="/invoice" element={<Invoice />} />
-        <Route path="/sales-service/invoice" element={<Invoice />} />
-        <Route path="/manual-invoice" element={<ManualInvoice />} />
-        <Route path="/sales-service/manual-invoice" element={<ManualInvoice />} />
-        <Route path="/settlement-invoice" element={<SettlementInvoice />} />
-        <Route path="/sales-service/settlement-invoice" element={<SettlementInvoice />} />
-        <Route path="/sales-service/invoice/settlement" element={<SettlementInvoice />} />
-        <Route path="/invoice/settlement" element={<SettlementInvoice />} />
-        <Route path="/remaining-balance" element={<RemainingBalance />} />
-        <Route path="/sales-service/remaining-balance" element={<RemainingBalance />} />
+        <Route path="/selection" element={<ProtectedRoute><SelectionScreen /></ProtectedRoute>} />
+
+        {/* Sales & Service */}
+        <Route path="/invoice" element={<ProtectedModuleRoute permission="invoice"><Invoice /></ProtectedModuleRoute>} />
+        <Route path="/sales-service/invoice" element={<ProtectedModuleRoute permission="invoice"><Invoice /></ProtectedModuleRoute>} />
+        <Route path="/manual-invoice" element={<ProtectedModuleRoute permission="invoice"><ManualInvoice /></ProtectedModuleRoute>} />
+        <Route path="/sales-service/manual-invoice" element={<ProtectedModuleRoute permission="invoice"><ManualInvoice /></ProtectedModuleRoute>} />
+        <Route path="/settlement-invoice" element={<ProtectedModuleRoute permission="settlement-invoice"><SettlementInvoice /></ProtectedModuleRoute>} />
+        <Route path="/sales-service/settlement-invoice" element={<ProtectedModuleRoute permission="settlement-invoice"><SettlementInvoice /></ProtectedModuleRoute>} />
+        <Route path="/sales-service/invoice/settlement" element={<ProtectedModuleRoute permission="settlement-invoice"><SettlementInvoice /></ProtectedModuleRoute>} />
+        <Route path="/invoice/settlement" element={<ProtectedModuleRoute permission="settlement-invoice"><SettlementInvoice /></ProtectedModuleRoute>} />
+        <Route path="/remaining-balance" element={<ProtectedModuleRoute permission="remaining-balance"><RemainingBalance /></ProtectedModuleRoute>} />
+        <Route path="/sales-service/remaining-balance" element={<ProtectedModuleRoute permission="remaining-balance"><RemainingBalance /></ProtectedModuleRoute>} />
 
         {/* Administration: Strictly Restricted to Administrators */}
         <Route path="/printer-setup" element={<ProtectedModuleRoute adminOnly><PrinterSetup /></ProtectedModuleRoute>} />
@@ -164,12 +211,18 @@ function App() {
         <Route path="/receive-inbox" element={<ProtectedModuleRoute adminOnly><Approvement defaultSection="receive-inbox" /></ProtectedModuleRoute>} />
         <Route path="/approvement/receive-inbox" element={<ProtectedModuleRoute adminOnly><Approvement defaultSection="receive-inbox" /></ProtectedModuleRoute>} />
 
+        {/* Reports */}
         <Route path="/reports" element={<ProtectedModuleRoute permission="reports"><Reports /></ProtectedModuleRoute>} />
         <Route path="/reports/closing-stock" element={<ProtectedModuleRoute permission="reports"><Reports /></ProtectedModuleRoute>} />
         <Route path="/invoice-report" element={<ProtectedModuleRoute permission="reports"><Navigate to="/reports?tab=invoices" replace /></ProtectedModuleRoute>} />
         <Route path="/invoices-report" element={<ProtectedModuleRoute permission="reports"><Navigate to="/reports?tab=invoices" replace /></ProtectedModuleRoute>} />
         <Route path="/reports/invoices" element={<ProtectedModuleRoute permission="reports"><Navigate to="/reports?tab=invoices" replace /></ProtectedModuleRoute>} />
-        <Route path="*" element={<Navigate to="/management" replace />} />
+
+        {/* Catch-all fallback */}
+        <Route
+          path="*"
+          element={<Navigate to={isAuthenticated && currentUser ? getDefaultAuthorizedRoute(currentUser) : "/login"} replace />}
+        />
       </Routes>
     </ConfirmProvider>
   );
